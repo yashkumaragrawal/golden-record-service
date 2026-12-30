@@ -79,8 +79,8 @@ Lookup by member ID is a POST so the ID never appears in a URL. URLs carry only 
 | Blank `outreach_opt_out` | 18 | Do not contact |
 | Opted out | 15 | Do not contact |
 | Missing, partial or placeholder phone | 5 | Not used for matching, flagged, ranked lower |
-| Last outcome is `wrong_number` | 18 | Phone shown as `REPORTED_WRONG`, ranked lower |
-| Phone shared by unrelated members | 26 numbers | Phone alone never links two records |
+| Last outcome is `wrong_number` | 18 | Ranked lower; an otherwise valid number shows as `REPORTED_WRONG` |
+| Phone shared by unrelated members | 28 numbers | Phone alone never links two records |
 | Open COL-E gap but turning 76 or older in 2026 | 29 | Kept, flagged `COL-E_AGE_CHECK`. I understand the measure stops at 75; needs confirming |
 | No `source_system` and no per-field update time | all | See assumptions |
 | Informational claims that close nothing | 4 of 8 | Stored, no effect on gaps |
