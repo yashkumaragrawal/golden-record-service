@@ -1,0 +1,45 @@
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+spring:
+  application.name: golden-record-service
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:golden}?logServerErrorDetail=false
+    username: ${DB_USER:golden}
+    password: ${DB_PASSWORD:golden}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      connection-timeout: 5000
+  jackson.property-naming-strategy: SNAKE_CASE
+
+app:
+  # Comma separated tenant:ROLE:key. ROLE is ADMIN (ingest + read) or AGENT (read + outcomes).
+  # No default: without keys every /v1 call is rejected.
+  api-keys: ${API_KEYS:}
+  # The only tenant whose aggregate counts appear on the public "/" page. Empty = none.
+  public-status-tenant: ${PUBLIC_STATUS_TENANT:}
+
+management:
+  endpoints:
+    web:
+      base-path: /
+      discovery.enabled: false
+      exposure.include: health,prometheus
+      path-mapping:
+        prometheus: metrics
+  endpoint.health:
+    probes.enabled: true
+    show-details: never
+    group:
+      readiness.include: readinessState,db
+
+logging:
+  structured.format.console: ecs
+  level:
+    root: INFO
+    # These can echo request paths, parameters or rejected values, so keep them quiet.
+    org.springframework.web: ERROR
+    org.apache.coyote: ERROR
