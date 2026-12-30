@@ -58,7 +58,7 @@ class ServiceTest {
     @BeforeEach
     void clean() {
         db.sql("TRUNCATE golden_member, golden_alias, source_member, claim, outcome_log, match_review, merge_audit,"
-                + " dead_letter, ingest_run CASCADE").update();
+                + " dead_letter, ingest_run, identity_hold, feed_setting CASCADE").update();
     }
 
     // ---- idempotency ----
@@ -238,6 +238,153 @@ class ServiceTest {
         assertThat(outcome(id, "call-3", "reached").getBody().path("contacted_while_dnc").asBoolean()).isTrue();
     }
 
+    // ---- feed v2 cutover ----
+
+    @Test
+    void v2SampleAddsOneMemberHoldsFourAndIsSafeToReplay() throws Exception {
+        ingestAllFiles(ADMIN);
+        String haroldBefore = goldenId("SYN-M-188941");
+        JsonNode run = ok(post(ADMIN, "/v1/ingest/members", file("members_v2_delta.json")));
+        assertThat(run.path("created").asInt()).isEqualTo(1);
+        assertThat(run.path("held").asInt()).isEqualTo(4);
+
+        JsonNode counts = status(ADMIN);
+        assertThat(counts.path("source_records").asInt()).isEqualTo(116);
+        assertThat(counts.path("golden_members").asInt()).isEqualTo(113);
+        assertThat(counts.path("do_not_contact").asInt()).isEqualTo(37);
+        assertThat(counts.path("on_worklist").asInt()).isEqualTo(76);
+
+        JsonNode harold = lookup(ADMIN, "SYN-M-188941").getBody();
+        assertThat(harold.path("golden_id").asText()).isEqualTo(haroldBefore);
+        assertThat(harold.path("last_name").asText()).isEqualTo("Ortega");   // not overwritten by "Delacroix"
+        assertThat(texts(harold.path("dnc_reasons"))).containsExactly("IDENTITY_CONFLICT");
+        assertThat(texts(lookup(ADMIN, "SYN-M-883991").getBody().path("dnc_reasons")))
+                .containsExactly("IDENTITY_CONFLICT", "OPTED_OUT");
+
+        String records = mergedContent();
+        JsonNode again = ok(post(ADMIN, "/v1/ingest/members", file("members_v2_delta.json")));
+        assertThat(again.path("created").asInt() + again.path("updated").asInt()).isZero();
+        for (JsonNode v1 : ingestAllFiles(ADMIN)) {
+            assertThat(v1.path("unchanged").asInt()).isEqualTo(v1.path("received").asInt());
+        }
+        assertThat(status(ADMIN)).isEqualTo(counts);
+        assertThat(mergedContent()).isEqualTo(records);
+
+        JsonNode feed = ok(get(ADMIN, "/v1/admin/feed"));
+        assertThat(feed.path("reconciliation").path("v1_members").asInt()).isEqualTo(115);
+        assertThat(feed.path("reconciliation").path("v2_members_applied").asInt()).isEqualTo(1);
+        assertThat(feed.path("held")).hasSize(4);
+    }
+
+    @Test
+    void newerV2UpdatesTheSameGoldenRecordInEitherArrivalOrder() {
+        ObjectNode v1 = member("SYN-M-000001", "William", "N");
+        ObjectNode v2 = memberV2("SYN-M-000001", "2026-12-26T10:00:00Z", "granted");
+        ingest(v1);
+        String id = goldenId("SYN-M-000001");
+        ingestV2(v2);
+        String v1First = mergedContent();
+        JsonNode m = lookup(ADMIN, "SYN-M-000001").getBody();
+        assertThat(m.path("golden_id").asText()).isEqualTo(id);
+        assertThat(m.path("mbr_ids")).hasSize(1);
+        assertThat(m.path("risk_level").asText()).isEqualTo("Very High");
+        assertThat(m.path("care_manager").asText()).isEqualTo("Newer N.");
+        assertThat(m.path("phone").asText()).isEqualTo("5045550142");
+        assertThat(m.path("sex").asText()).isEqualTo("F");   // absent in v2, kept from v1
+        assertThat(status(ADMIN).path("source_records").asInt()).isEqualTo(1);
+
+        clean();
+        ingestV2(v2);
+        ingest(v1);
+        assertThat(mergedContent()).isEqualTo(v1First);
+    }
+
+    @Test
+    void olderV2LosesToV1ButItsRevocationStillCounts() {
+        ingest(member("SYN-M-000001", "William", "N"));
+        ingestV2(memberV2("SYN-M-000001", "2026-12-15T08:00:00Z", "revoked"));
+        JsonNode m = lookup(ADMIN, "SYN-M-000001").getBody();
+        assertThat(m.path("care_manager").asText()).isEqualTo("Tester T.");
+        assertThat(texts(m.path("dnc_reasons"))).containsExactly("OPTED_OUT");
+    }
+
+    @Test
+    void grantedNeverClearsAnOptOutButDoesAnswerABlank() {
+        ingest(member("SYN-M-000001", "William", "Y"), member("SYN-M-000002", "Harold", ""));
+        ingestV2(memberV2("SYN-M-000001", "2026-12-26T10:00:00Z", "granted"));
+        ObjectNode harold = memberV2("SYN-M-000002", "2026-12-26T10:00:00Z", "granted");
+        ((ObjectNode) harold.path("name")).put("given", "Harold");
+        ingestV2(harold);
+        assertThat(texts(lookup(ADMIN, "SYN-M-000001").getBody().path("dnc_reasons"))).containsExactly("OPTED_OUT");
+        assertThat(lookup(ADMIN, "SYN-M-000002").getBody().path("do_not_contact").asBoolean()).isFalse();
+    }
+
+    @Test
+    void missingOrUnreadableV2ConsentBlocksContact() {
+        ObjectNode m = memberV2("SYN-M-000001", "2026-12-26T10:00:00Z", "maybe");
+        ingestV2(m);
+        assertThat(texts(lookup(ADMIN, "SYN-M-000001").getBody().path("dnc_reasons"))).containsExactly("CONSENT_UNKNOWN");
+        m.remove("consent");
+        ingestV2(m.put("record_updated_at", "2026-12-27T10:00:00Z"));
+        assertThat(texts(lookup(ADMIN, "SYN-M-000001").getBody().path("dnc_reasons"))).containsExactly("CONSENT_UNKNOWN");
+    }
+
+    @Test
+    void aMeasureV2LeavesOutStaysOpenUntilItSaysClosed() {
+        ingest(member("SYN-M-000001", "William", "N"));   // COL-E and EED open
+        ObjectNode v2 = memberV2("SYN-M-000001", "2026-12-26T10:00:00Z", "granted");   // mentions only EED
+        ingestV2(v2);
+        assertThat(texts(lookup(ADMIN, "SYN-M-000001").getBody().path("open_gaps"))).containsExactly("COL-E", "EED");
+
+        v2.withArray("care_gaps").removeAll().addObject().put("measure", "COL-E").put("status", "closed");
+        ingestV2(v2.put("record_updated_at", "2026-12-27T10:00:00Z"));
+        JsonNode m = lookup(ADMIN, "SYN-M-000001").getBody();
+        assertThat(texts(m.path("open_gaps"))).containsExactly("EED");
+        assertThat(texts(m.path("closed_gaps"))).containsExactly("COL-E");
+    }
+
+    @Test
+    void fallbackServesV1ValuesKeepsV2OptOutsAndCanBeReversed() {
+        ingest(member("SYN-M-000001", "William", "N"), member("SYN-M-000002", "Harold", "N"));
+        ObjectNode harold = memberV2("SYN-M-000002", "2026-12-26T10:00:00Z", "revoked");
+        ((ObjectNode) harold.path("name")).put("given", "Harold");
+        ObjectNode onlyInV2 = memberV2("SYN-M-000003", "2026-12-26T10:00:00Z", "granted");
+        ((ObjectNode) onlyInV2.path("name")).put("family", "Newcomer");
+        ingestV2(memberV2("SYN-M-000001", "2026-12-26T10:00:00Z", "granted"), harold, onlyInV2);
+        String onV2 = mergedContent();
+
+        assertThat(feed(AGENT, false).getStatusCode().value()).isEqualTo(403);
+        assertThat(ok(feed(ADMIN, false)).path("serving_v2").asBoolean()).isFalse();
+        JsonNode william = lookup(ADMIN, "SYN-M-000001").getBody();
+        assertThat(william.path("care_manager").asText()).isEqualTo("Tester T.");
+        assertThat(william.path("do_not_contact").asBoolean()).isFalse();
+        assertThat(texts(lookup(ADMIN, "SYN-M-000002").getBody().path("dnc_reasons"))).containsExactly("OPTED_OUT");
+        assertThat(texts(lookup(ADMIN, "SYN-M-000003").getBody().path("dnc_reasons")))
+                .containsExactly("ONLY_IN_SWITCHED_OFF_FEED");
+        assertThat(status(ADMIN).path("on_worklist").asInt()).isEqualTo(1);
+
+        ok(feed(ADMIN, true));
+        assertThat(mergedContent()).isEqualTo(onV2);
+    }
+
+    @Test
+    void aCorrectedV2RecordEndsTheHold() {
+        ingest(member("SYN-M-000001", "William", "N"));
+        ObjectNode wrong = memberV2("SYN-M-000001", "2026-12-26T10:00:00Z", "granted").put("birth_year", 1980);
+        ingestV2(wrong);
+        assertThat(texts(lookup(ADMIN, "SYN-M-000001").getBody().path("dnc_reasons"))).containsExactly("IDENTITY_CONFLICT");
+        ingestV2(memberV2("SYN-M-000001", "2026-12-28T10:00:00Z", "granted"));
+        JsonNode m = lookup(ADMIN, "SYN-M-000001").getBody();
+        assertThat(m.path("do_not_contact").asBoolean()).isFalse();
+        assertThat(m.path("care_manager").asText()).isEqualTo("Newer N.");
+    }
+
+    @Test
+    void unknownSchemaIsRefused() {
+        assertThat(post(ADMIN, "/v1/ingest/members", "{\"schema\":\"v3\",\"records\":[]}").getStatusCode().value())
+                .isEqualTo(422);
+    }
+
     // ---- bad input, security, privacy ----
 
     @Test
@@ -294,8 +441,9 @@ class ServiceTest {
         get(ADMIN, "/v1/members/SYN-M-870368");   // an id typed into a URL must not be logged either
         get(ADMIN, "/SYN-M-870368?name=Cordova");
         post(ADMIN, "/v1/ingest/members", "{\"first_name\": Cordova}");
+        ok(post(ADMIN, "/v1/ingest/members", file("members_v2_delta.json")));
         assertThat(output.getAll()).contains("ingest_completed").contains("http_request")
-                .doesNotContain("SYN-M-").doesNotContain("Cordova").doesNotContain("555-01").doesNotContain("216555");
+                .doesNotContain("SYN-M-").doesNotContain("Cordova").doesNotContain("Delacroix").doesNotContain("555-01").doesNotContain("216555");
     }
 
     // ---- helpers ----
@@ -325,6 +473,29 @@ class ServiceTest {
                 .put("outreach_opt_out", optOut);
         m.putArray("open_gaps").add("COL-E").add("EED");
         return m;
+    }
+
+    private ObjectNode memberV2(String key, String updatedAt, String consent) {
+        ObjectNode m = json.createObjectNode().put("member_key", key).put("birth_year", 1955).put("language", "en")
+                .put("assigned_cm", "Newer N.").put("risk_tier", 4).put("record_updated_at", updatedAt);
+        m.putObject("name").put("given", "William").put("family", "Testcase");
+        m.putObject("contact").put("phone", "+15045550142");
+        m.putObject("consent").put("outreach", consent).put("updated_at", "2026-12-26");
+        m.putArray("care_gaps").addObject().put("measure", "EED").put("status", "open");
+        m.putNull("deceased_on");
+        return m;
+    }
+
+    private void ingestV2(ObjectNode... members) {
+        ObjectNode page = json.createObjectNode().put("schema", "v2");
+        ArrayNode records = page.putArray("records");
+        for (ObjectNode m : members) records.add(m.deepCopy());
+        ok(post(ADMIN, "/v1/ingest/members", page.toString()));
+    }
+
+    private ResponseEntity<JsonNode> feed(String key, boolean serveV2) {
+        return http.exchange("/v1/admin/feed", HttpMethod.PUT, entity(key, "{\"serve_v2\":" + serveV2 + "}"),
+                JsonNode.class);
     }
 
     private String goldenSnapshot() {
