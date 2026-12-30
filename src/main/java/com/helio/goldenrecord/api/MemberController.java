@@ -95,9 +95,9 @@ public class MemberController {
         List<Map<String, Object>> rows = db.sql("SELECT " + COLUMNS + """
                 , g.base_score
                   + CASE WHEN g.last_contact_at IS NULL THEN 15
-                         WHEN g.last_contact_at < :now - interval '30 days' THEN 10
-                         WHEN g.last_contact_at < :now - interval '14 days' THEN 5
-                         WHEN g.last_contact_at < :now - interval '3 days' THEN 0
+                         WHEN g.last_contact_at < :now::timestamptz - interval '30 days' THEN 10
+                         WHEN g.last_contact_at < :now::timestamptz - interval '14 days' THEN 5
+                         WHEN g.last_contact_at < :now::timestamptz - interval '3 days' THEN 0
                          ELSE -20 END
                   - CASE WHEN g.phone_status = 'VALID' THEN 0 ELSE :penalty END AS score
                 FROM golden_member g
