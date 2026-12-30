@@ -41,7 +41,7 @@ public class StatusController {
                 GROUP BY source_system, snapshot_date ORDER BY snapshot_date DESC LIMIT 10""")
                 .param(t).query().listOfRows());
         out.put("recent_runs", db.sql("""
-                SELECT run_id, kind, source_system, page, received, created, updated, unchanged, stale, rejected,
+                SELECT run_id, kind, source_system, page, received, created, updated, unchanged, stale, held, rejected,
                        finished_at FROM ingest_run WHERE tenant_id = ? ORDER BY finished_at DESC LIMIT 10""")
                 .param(t).query().listOfRows());
         return out;
@@ -95,14 +95,16 @@ public class StatusController {
     private Map<String, Object> counts(String tenant) {
         return db.sql("""
                 SELECT
-                  (SELECT count(*) FROM source_member WHERE tenant_id = :t) AS source_records,
+                  (SELECT count(DISTINCT (source_system, mbr_id)) FROM source_member WHERE tenant_id = :t) AS source_records,
                   (SELECT count(*) FROM golden_member WHERE tenant_id = :t) AS golden_members,
                   (SELECT count(*) FROM golden_member WHERE tenant_id = :t AND do_not_contact) AS do_not_contact,
                   (SELECT count(*) FROM golden_member WHERE tenant_id = :t AND NOT do_not_contact
                      AND open_gaps <> '{}') AS on_worklist,
                   (SELECT coalesce(sum(cardinality(open_gaps)), 0) FROM golden_member WHERE tenant_id = :t) AS open_gaps,
-                  (SELECT coalesce(sum(cardinality(closed_gaps)), 0) FROM golden_member WHERE tenant_id = :t)
-                     AS gaps_closed_by_claims,
+                  (SELECT count(*) FROM golden_member g, unnest(g.closed_gaps) measure WHERE g.tenant_id = :t
+                     AND EXISTS (SELECT 1 FROM source_member s JOIN claim c USING (tenant_id, source_system, mbr_id)
+                       WHERE s.tenant_id = :t AND s.golden_id = g.golden_id AND c.code = measure
+                         AND c.note = 'closes_gap')) AS gaps_closed_by_claims,
                   (SELECT count(*) FROM claim WHERE tenant_id = :t) AS claims,
                   (SELECT count(*) FROM claim c WHERE tenant_id = :t AND NOT EXISTS (SELECT 1 FROM source_member s
                      WHERE s.tenant_id = c.tenant_id AND s.source_system = c.source_system AND s.mbr_id = c.mbr_id))
@@ -111,6 +113,7 @@ public class StatusController {
                   (SELECT count(*) FROM outcome_log WHERE tenant_id = :t AND contacted_while_dnc)
                      AS contacts_while_do_not_contact,
                   (SELECT count(*) FROM match_review WHERE tenant_id = :t) AS possible_duplicates_to_review,
+                  (SELECT count(*) FROM identity_hold WHERE tenant_id = :t) AS identity_conflicts_held,
                   (SELECT count(*) FROM dead_letter WHERE tenant_id = :t) AS dead_letters""")
                 .param("t", tenant).query().singleRow();
     }

@@ -1,0 +1,30 @@
+{
+  "schema": "v2",
+  "records": [
+    {"member_key": "SYN-M-188941", "name": {"given": "Rosa", "family": "Delacroix"}, "birth_year": 1951, "language": "es",
+     "contact": {"phone": "+15045550142"}, "assigned_cm": "Huang J.", "risk_tier": 4,
+     "care_gaps": [{"measure": "EED", "status": "open"}],
+     "consent": {"outreach": "granted", "updated_at": "2026-03-02"}, "deceased_on": null,
+     "last_contact": {"at": null, "outcome": null}, "record_updated_at": "2026-12-26T14:10:00Z"},
+    {"member_key": "SYN-M-883991", "name": {"given": "Otis", "family": "Fairley"}, "birth_year": 1948, "language": "en",
+     "contact": {"phone": "+16015550188"}, "assigned_cm": "Huang J.", "risk_tier": 4,
+     "care_gaps": [{"measure": "COL-E", "status": "open"}, {"measure": "EED", "status": "open"}],
+     "consent": {"outreach": "revoked", "updated_at": "2026-12-24"}, "deceased_on": null,
+     "last_contact": {"at": "2026-09-30T15:00:00Z", "outcome": "no_answer"}, "record_updated_at": "2026-12-26T09:02:00Z"},
+    {"member_key": "SYN-M-975920", "name": {"given": "Celeste", "family": "Arnaud"}, "birth_year": 1955, "language": "en",
+     "contact": {"phone": "+15045550107"}, "assigned_cm": "Chandra P.", "risk_tier": 2,
+     "care_gaps": [{"measure": "COL-E", "status": "closed"}],
+     "consent": {"outreach": "granted", "updated_at": "2025-11-11"}, "deceased_on": null,
+     "last_contact": {"at": null, "outcome": null}, "record_updated_at": "2026-12-15T08:00:00Z"},
+    {"member_key": "SYN-M-521341", "name": {"given": "Darnell", "family": "Pruitt"}, "birth_year": 1950, "language": "en",
+     "contact": {"phone": "+16015550163"}, "assigned_cm": "Dube N.", "risk_tier": 3,
+     "care_gaps": [{"measure": "EED", "status": "open"}],
+     "consent": {"outreach": "granted", "updated_at": "2026-06-01"}, "deceased_on": null,
+     "last_contact": {"at": null, "outcome": null}, "record_updated_at": "2026-12-26T11:45:00Z"},
+    {"member_key": "SYN-M-900101", "name": {"given": "Imani", "family": "Boudreaux"}, "birth_year": 1957, "language": "en",
+     "contact": {"phone": null}, "assigned_cm": "Brooks T.", "risk_tier": 1,
+     "care_gaps": [{"measure": "COL-E", "status": "open"}],
+     "consent": {"outreach": "granted", "updated_at": "2026-12-20"}, "deceased_on": null,
+     "last_contact": {"at": null, "outcome": null}, "record_updated_at": "2026-12-26T16:30:00Z"}
+  ]
+}

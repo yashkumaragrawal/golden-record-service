@@ -30,7 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/v1")
 public class MemberController {
     private static final String COLUMNS = """
-            g.*, ARRAY(SELECT s.mbr_id FROM source_member s
+            g.*, ARRAY(SELECT DISTINCT s.mbr_id FROM source_member s
                  WHERE s.tenant_id = g.tenant_id AND s.golden_id = g.golden_id ORDER BY s.mbr_id) AS mbr_ids""";
     private static final int UNREACHABLE_PENALTY = 25;
 
