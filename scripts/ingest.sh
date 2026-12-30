@@ -1,6 +1,6 @@
 #!/bin/sh
 # Usage: BASE_URL=https://... ADMIN_KEY=... scripts/ingest.sh
-# Safe to run again: a second run reports everything as unchanged.
+# Safe to run again: a second run creates and updates nothing.
 set -eu
 cd "$(dirname "$0")/../data"
 send() {
@@ -10,3 +10,4 @@ send() {
 }
 for p in 1 2 3; do send members "members_page_$p.json"; done
 send claims recent_claims.json
+send members members_v2_delta.json

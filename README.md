@@ -11,7 +11,7 @@ docker compose up --build
 BASE_URL=http://localhost:8080 ADMIN_KEY=local-admin-key-0001 scripts/ingest.sh
 ```
 
-Run `scripts/ingest.sh` again and every record is reported as `unchanged`.
+The script sends the three v1 pages, the claims and the v2 sample. Run it again and nothing is created or updated: v1 records and claims come back `unchanged`, and the four v2 identity conflicts come back `held`.
 
 Tests: `./mvnw test`. They need Java 21 only; a real PostgreSQL is downloaded and started for them. The re-ingest proof is `ServiceTest.ingestingTheSameFilesAgainChangesNothing`.
 
@@ -29,7 +29,7 @@ Send `X-API-Key` on everything under `/v1`. The key decides the tenant. `ADMIN` 
 
 | Call | Role | What it does |
 |---|---|---|
-| `POST /v1/ingest/members`, `POST /v1/ingest/claims` | ADMIN | Takes one export page as is. Optional `X-Source-System` header |
+| `POST /v1/ingest/members`, `POST /v1/ingest/claims` | ADMIN | Takes one export page as is. Members can be v1 or v2 pages, in any order. Optional `X-Source-System` header |
 | `POST /v1/members/lookup` with `{"mbr_id": "..."}` | any | Lookup by source member ID |
 | `GET /v1/members/{golden_id}` | any | Lookup by golden ID |
 | `GET /v1/members?care_manager=&risk_level=&gap=&contactable=&after=&limit=` | any | Search. Blocked members are flagged and have no phone number |
@@ -38,6 +38,8 @@ Send `X-API-Key` on everything under `/v1`. The key decides the tenant. `ADMIN` 
 | `POST /v1/members/{golden_id}/outcomes` with `{"outcome": "voicemail"}` | any | Logs a call. Needs an `Idempotency-Key` header |
 | `GET /v1/members/{golden_id}/outcomes` | any | Outcome history |
 | `GET /v1/admin/status`, `/dead-letters`, `/reviews`, `/merges` | ADMIN | Counts and page completeness, rejected records, possible duplicates, merge audit |
+| `GET /v1/admin/feed` | ADMIN | v1 and v2 reconciliation counts, and the records held for review |
+| `PUT /v1/admin/feed` with `{"serve_v2": false}` | ADMIN | Falls back to v1 values. `true` switches back |
 | `GET /health/liveness`, `/health/readiness` | public | Readiness includes the database |
 | `GET /` | public | Status page with aggregate counts |
 | `GET /metrics` | ADMIN | Prometheus metrics |
@@ -46,13 +48,35 @@ Outcomes: `reached`, `voicemail`, `no_answer`, `wrong_number`, `opted_out`. An `
 
 Lookup by member ID is a POST so the ID never appears in a URL. URLs carry only the golden ID, a random UUID that is not derived from member data. Logs record the route template, never the actual path or query.
 
+## Member feed v2 cutover
+
+v1 and v2 run side by side. `ExportMapperV1` and `ExportMapperV2` turn each format into the same internal record, and each member keeps one row per feed version under the same golden ID.
+
+- **Newer wins.** v2 uses `record_updated_at`. v1 rows count as their snapshot date.
+- **Consent is the exception.** A `revoked` or opted-out signal in either version blocks contact. A newer `granted` does not clear it. It does settle a consent that was only blank.
+- **Identity conflicts are held.** A matching key does not prove it is the same person. If surname, birth year or first name disagree with what we hold, the v2 record is stored but not applied, and the member is blocked with `IDENTITY_CONFLICT`. A corrected v2 record ends the hold.
+- **Gaps.** A measure v2 leaves out stays open. Only `closed` or a claim closes it.
+
+In the sample, all four keys we already hold belong to a different name and birth year, so all four are held. The fifth is a new member. Result: 113 golden members, 37 do not contact, 76 on the worklist.
+
+**Rollback.** Do not redeploy the old build, because its ingest does not work with the new table key. Use the switch:
+
+```sh
+curl -X PUT "$BASE_URL/v1/admin/feed" -H "X-API-Key: $ADMIN_KEY" \
+  -H "Content-Type: application/json" -d '{"serve_v2": false}'
+```
+
+Members go back to their last v1 values, v2 opt-outs still block, and members known only to v2 leave the worklist. v2 pages are still stored, so switching back loses nothing. Lookups keep working during the switch. It has been tested on this sample, not timed on a full 388,000-member feed.
+
+**Waiting on Helio:** whether the four IDs were reassigned, whether tier 4 is the highest risk, and whether an unmentioned gap is still open. **Deferred:** closing a hold through the API, and dropping the unused `open_gaps` column. A full v2 export is still needed before v1 stops; until then, members not in the sample stay on v1 values.
+
 ## How it decides
 
 **Idempotency.** Members are keyed by `(tenant, source_system, mbr_id)` with a hash of the normalised content. Claims have no ID in the feed, so the key is `(tenant, source_system, mbr_id, code, service_date)`. Each page is one transaction. A golden record is rebuilt from its sources every time, never patched.
 
 **Matching.** Two records merge only when surname, birth year and a valid phone are equal, first names are compatible (`nicknames.csv` makes Bill and William compatible) and sex does not conflict. Near misses stay separate and go to a review list. A wrong merge mixes two people's health data, so a leftover duplicate is the safer error.
 
-**Conflicts.** The newest `snapshot_date` wins. On a tie, the record with the formal first name wins, then the lowest `mbr_id`. Contact fields use the latest `last_contact_at`. `provenance` shows which source supplied each field.
+**Conflicts.** The newest record wins. On a tie, the record with the formal first name wins, then the lowest `mbr_id`. Contact fields use the latest `last_contact_at`. `provenance` shows which source supplied each field.
 
 **Do not contact.** A member is blocked if any linked record says opted out, any has a `deceased_date`, any has blank or unreadable consent, or an unresolved possible duplicate is blocked. A later opt-in does not clear an opt-out.
 
