@@ -1,0 +1,18 @@
+# Local use only. These keys and passwords are throwaway values.
+services:
+  db:
+    image: postgres:16-alpine
+    environment: {POSTGRES_DB: golden, POSTGRES_USER: golden, POSTGRES_PASSWORD: golden}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U golden"]
+      interval: 2s
+      retries: 30
+  app:
+    build: .
+    ports: ["8080:8080"]
+    environment:
+      DB_HOST: db
+      API_KEYS: "cobalt-springs:ADMIN:local-admin-key-0001,cobalt-springs:AGENT:local-agent-key-0001,demo-plan:ADMIN:local-other-key-0001"
+      PUBLIC_STATUS_TENANT: cobalt-springs
+    depends_on:
+      db: {condition: service_healthy}
